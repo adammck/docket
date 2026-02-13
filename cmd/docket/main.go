@@ -55,16 +55,22 @@ func main() {
 	blobs := blobstore.NewMemoryBlobStore()
 
 	// collector
+	markers := marker.New()
 	var coll collector.Collector
 	switch cfg.Indexing.Collector {
 	case "stub":
 		coll = &collector.StubCollector{}
+	case "pytest":
+		coll = &collector.PytestCollector{
+			PythonPath: "python3",
+			RepoRoot:   cfg.Git.ClonePath,
+			Markers:    markers,
+		}
 	default:
-		log.Fatalf("unknown collector: %s (pytest not yet implemented)", cfg.Indexing.Collector)
+		log.Fatalf("unknown collector: %s", cfg.Indexing.Collector)
 	}
 
 	// index
-	markers := marker.New()
 	idx := index.New(coll, git, deltas, blobs, markers)
 
 	if err := idx.Restore(ctx); err != nil {
