@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/adammck/docket/internal/blobstore"
+	"github.com/adammck/docket/internal/collector"
+	"github.com/adammck/docket/internal/config"
+	"github.com/adammck/docket/internal/gitclient"
+	"github.com/adammck/docket/internal/index"
+	"github.com/adammck/docket/internal/marker"
+	"github.com/adammck/docket/internal/server"
+	"github.com/adammck/docket/internal/store"
+)
+
+func main() {
+	cfgPath := flag.String("config", "docket.yaml", "path to config file")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if err := config.Validate(cfg); err != nil {
+		log.Fatalf("validate config: %v", err)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	// git client
+	var git *gitclient.Client
+	if _, err := os.Stat(cfg.Git.ClonePath); os.IsNotExist(err) {
+		git, err = gitclient.Init(ctx, cfg.Git.CloneURL, cfg.Git.ClonePath)
+		if err != nil {
+			log.Fatalf("git init: %v", err)
+		}
+	} else {
+		git = gitclient.Open(cfg.Git.ClonePath)
+	}
+
+	if err := git.Fetch(ctx); err != nil {
+		log.Printf("initial fetch: %v", err)
+	}
+
+	// stores (memory for now, postgres via task #16)
+	deltas := store.NewMemoryDeltaStore()
+	blobs := blobstore.NewMemoryBlobStore()
+
+	// collector
+	var coll collector.Collector
+	switch cfg.Indexing.Collector {
+	case "stub":
+		coll = &collector.StubCollector{}
+	default:
+		log.Fatalf("unknown collector: %s (pytest not yet implemented)", cfg.Indexing.Collector)
+	}
+
+	// index
+	markers := marker.New()
+	idx := index.New(coll, git, deltas, blobs, markers)
+
+	if err := idx.Restore(ctx); err != nil {
+		log.Printf("restore: %v", err)
+	}
+
+	// gc sweep goroutine
+	go func() {
+		ticker := time.NewTicker(cfg.GC.RefSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				evicted := idx.EvictStale(cfg.GC.RefTTL, "")
+				if evicted > 0 {
+					log.Printf("evicted %d stale refs", evicted)
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	srv := server.New(idx)
+	httpSrv := &http.Server{
+		Addr:    cfg.Server.Listen,
+		Handler: srv,
+	}
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		httpSrv.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("listening on %s", cfg.Server.Listen)
+	if err := httpSrv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatalf("serve: %v", err)
+	}
+}
