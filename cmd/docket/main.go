@@ -70,6 +70,22 @@ func main() {
 	// blob store
 	var blobs blobstore.BlobStore
 	switch cfg.Blobstore.Backend {
+	case "s3":
+		if cfg.Blobstore.Bucket == "" {
+			log.Fatalf("blobstore.bucket is required when backend is s3")
+		}
+		s3blobs, err := blobstore.NewS3BlobStore(ctx, blobstore.S3Options{
+			Bucket:      cfg.Blobstore.Bucket,
+			Prefix:      cfg.Blobstore.Prefix,
+			Region:      cfg.Blobstore.Region,
+			EndpointURL: cfg.Blobstore.EndpointURL,
+			PathStyle:   cfg.Blobstore.PathStyle,
+		})
+		if err != nil {
+			log.Fatalf("s3 blobstore: %v", err)
+		}
+		blobs = s3blobs
+		log.Printf("using s3 blob store: bucket=%s prefix=%s", cfg.Blobstore.Bucket, cfg.Blobstore.Prefix)
 	case "file":
 		if cfg.Blobstore.Path == "" {
 			log.Fatalf("blobstore.path is required when backend is file")

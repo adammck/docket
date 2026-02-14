@@ -42,8 +42,13 @@ type PostgresConfig struct {
 }
 
 type BlobstoreConfig struct {
-	Backend string `yaml:"backend"` // "file" or "memory"
-	Path    string `yaml:"path"`    // for file backend
+	Backend     string `yaml:"backend"`      // "s3", "file", or "memory"
+	Path        string `yaml:"path"`         // for file backend
+	Bucket      string `yaml:"bucket"`       // for s3 backend
+	Prefix      string `yaml:"prefix"`       // for s3 backend
+	Region      string `yaml:"region"`       // for s3 backend
+	EndpointURL string `yaml:"endpoint_url"` // for s3-compatible services
+	PathStyle   bool   `yaml:"path_style"`   // for s3-compatible services
 }
 
 type GCConfig struct {
