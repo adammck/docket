@@ -1,6 +1,7 @@
 package blobstore
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -65,10 +66,16 @@ func (s *S3BlobStore) fullKey(key string) string {
 }
 
 func (s *S3BlobStore) Put(ctx context.Context, key string, data io.Reader) error {
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	// buffer into a seekable reader; the SDK needs this for checksum
+	// computation when not using TLS (e.g. minio over HTTP).
+	buf, err := io.ReadAll(data)
+	if err != nil {
+		return fmt.Errorf("read body: %w", err)
+	}
+	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &s.bucket,
 		Key:    aws.String(s.fullKey(key)),
-		Body:   data,
+		Body:   bytes.NewReader(buf),
 	})
 	if err != nil {
 		return fmt.Errorf("s3 put %s: %w", key, err)

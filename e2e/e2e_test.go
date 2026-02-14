@@ -5,9 +5,9 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/lib/pq"
+	"github.com/testcontainers/testcontainers-go/modules/minio"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/adammck/docket/internal/blobstore"
 	"github.com/adammck/docket/internal/collector"
@@ -28,20 +29,21 @@ import (
 	"github.com/adammck/docket/internal/store"
 )
 
-const (
-	testDBName = "docket_e2e_test"
-	pythonPath = "/opt/homebrew/bin/python3"
-)
+const pythonPath = "/opt/homebrew/bin/python3"
 
 var (
 	venvPython string
 	pgDSN      string
+	s3Endpoint string
+	s3User     string
+	s3Pass     string
 )
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
-	// set up venv with pytest
+	// --- python venv ---
+
 	venvDir, err := os.MkdirTemp("", "docket-e2e-venv-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tmpdir: %v\n", err)
@@ -49,35 +51,41 @@ func TestMain(m *testing.M) {
 	}
 	defer os.RemoveAll(venvDir)
 
-	fmt.Println("creating venv...")
+	log.Println("creating venv...")
 	if out, err := exec.Command(pythonPath, "-m", "venv", venvDir).CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "venv: %s: %v\n", out, err)
 		os.Exit(1)
 	}
 	venvPython = filepath.Join(venvDir, "bin", "python3")
 
-	fmt.Println("installing pytest...")
+	log.Println("installing pytest...")
 	if out, err := exec.Command(venvPython, "-m", "pip", "install", "-q", "pytest").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "pip install pytest: %s: %v\n", out, err)
 		os.Exit(1)
 	}
 
-	// set up test database
-	pgDSN = fmt.Sprintf("host=/tmp dbname=%s sslmode=disable", testDBName)
+	// --- postgres container ---
 
-	adminDB, err := sql.Open("postgres", "host=/tmp dbname=postgres sslmode=disable")
+	log.Println("starting postgres container...")
+	pgCtr, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("docket_e2e"),
+		postgres.WithUsername("docket"),
+		postgres.WithPassword("docket"),
+		postgres.BasicWaitStrategies(),
+	)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "connect admin db: %v\n", err)
+		fmt.Fprintf(os.Stderr, "postgres container: %v\n", err)
 		os.Exit(1)
 	}
+	defer pgCtr.Terminate(ctx)
 
-	// drop and recreate
-	adminDB.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", testDBName))
-	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s", testDBName)); err != nil {
-		fmt.Fprintf(os.Stderr, "create db: %v\n", err)
+	pgDSN, err = pgCtr.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "postgres connection string: %v\n", err)
 		os.Exit(1)
 	}
-	adminDB.Close()
+	log.Printf("postgres: %s", pgDSN)
 
 	// run schema migration
 	ds, err := store.NewPostgresDeltaStore(pgDSN, 5)
@@ -91,16 +99,44 @@ func TestMain(m *testing.M) {
 	}
 	ds.Close()
 
-	code := m.Run()
+	// --- minio container ---
 
-	// teardown: drop test database
-	adminDB2, err := sql.Open("postgres", "host=/tmp dbname=postgres sslmode=disable")
-	if err == nil {
-		adminDB2.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", testDBName))
-		adminDB2.Close()
+	log.Println("starting minio container...")
+	minioCtr, err := minio.Run(ctx,
+		"minio/minio:RELEASE.2024-01-16T16-07-38Z",
+		minio.WithUsername("minioadmin"),
+		minio.WithPassword("minioadmin"),
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "minio container: %v\n", err)
+		os.Exit(1)
+	}
+	defer minioCtr.Terminate(ctx)
+
+	s3Endpoint, err = minioCtr.ConnectionString(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "minio connection string: %v\n", err)
+		os.Exit(1)
+	}
+	s3User = minioCtr.Username
+	s3Pass = minioCtr.Password
+	log.Printf("minio: %s", s3Endpoint)
+
+	// create test bucket via minio mc (exec into container)
+	_, _, err = minioCtr.Exec(ctx, []string{
+		"mc", "alias", "set", "local", "http://localhost:9000", s3User, s3Pass,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mc alias: %v\n", err)
+		os.Exit(1)
+	}
+	exitCode, _, err := minioCtr.Exec(ctx, []string{"mc", "mb", "local/docket-test"})
+	if err != nil || exitCode != 0 {
+		fmt.Fprintf(os.Stderr, "mc mb: exit=%d err=%v\n", exitCode, err)
+		os.Exit(1)
 	}
 
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 // test helpers
@@ -151,15 +187,14 @@ func (r *testRepo) commit(msg string) string {
 
 func truncateTables(t *testing.T) {
 	t.Helper()
-	db, err := sql.Open("postgres", pgDSN)
+	ds, err := store.NewPostgresDeltaStore(pgDSN, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	for _, table := range []string{"dep_pragmas", "test_entries", "snapshots", "markers"} {
-		if _, err := db.Exec("DELETE FROM " + table); err != nil {
-			t.Fatalf("truncate %s: %v", table, err)
-		}
+	defer ds.Close()
+	// re-migrate to ensure clean state
+	if err := ds.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -168,6 +203,24 @@ func sorted(ss []string) []string {
 	copy(out, ss)
 	sort.Strings(out)
 	return out
+}
+
+func newS3Blobs(t *testing.T) blobstore.BlobStore {
+	t.Helper()
+	ctx := context.Background()
+	s3blobs, err := blobstore.NewS3BlobStore(ctx, blobstore.S3Options{
+		Bucket:      "docket-test",
+		Prefix:      fmt.Sprintf("test-%s/", t.Name()),
+		Region:      "us-east-1",
+		EndpointURL: "http://" + s3Endpoint,
+		AccessKey:   s3User,
+		SecretKey:   s3Pass,
+		PathStyle:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s3blobs
 }
 
 // the main e2e test
@@ -212,8 +265,7 @@ markers = ["slow: marks tests as slow"]
 	}
 	defer ds.Close()
 
-	blobDir := t.TempDir()
-	blobs := blobstore.NewFileBlobStore(blobDir)
+	blobs := newS3Blobs(t)
 
 	markers := marker.New()
 	coll := &collector.PytestCollector{
@@ -310,7 +362,7 @@ markers = ["slow: marks tests as slow"]
 		t.Fatalf("expected 4 tests at sha2, got %d: %v", len(allSha2), sorted(allSha2))
 	}
 
-	// step 8: compact and restore round-trip
+	// step 8: compact and restore round-trip (snapshot goes to S3, read back from S3)
 	if err := idx.Compact(ctx, sha2); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
