@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -85,8 +86,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// detach from request context — the goroutine outlives the HTTP response
 	go func() {
-		_ = s.idx.IndexCommit(r.Context(), req.Ref, req.ForceFull)
+		_ = s.idx.IndexCommit(context.Background(), req.Ref, req.ForceFull)
 	}()
 
 	w.WriteHeader(http.StatusAccepted)

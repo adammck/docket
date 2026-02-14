@@ -50,9 +50,36 @@ func main() {
 		log.Printf("initial fetch: %v", err)
 	}
 
-	// stores (memory for now, postgres via task #16)
-	deltas := store.NewMemoryDeltaStore()
-	blobs := blobstore.NewMemoryBlobStore()
+	// delta store
+	var deltas store.DeltaStore
+	if cfg.Postgres.DSN != "" {
+		pg, err := store.NewPostgresDeltaStore(cfg.Postgres.DSN, cfg.Postgres.MaxConns)
+		if err != nil {
+			log.Fatalf("postgres: %v", err)
+		}
+		if err := pg.Migrate(ctx); err != nil {
+			log.Fatalf("migrate: %v", err)
+		}
+		deltas = pg
+		log.Printf("using postgres delta store")
+	} else {
+		deltas = store.NewMemoryDeltaStore()
+		log.Printf("using in-memory delta store (no postgres.dsn configured)")
+	}
+
+	// blob store
+	var blobs blobstore.BlobStore
+	switch cfg.Blobstore.Backend {
+	case "file":
+		if cfg.Blobstore.Path == "" {
+			log.Fatalf("blobstore.path is required when backend is file")
+		}
+		blobs = blobstore.NewFileBlobStore(cfg.Blobstore.Path)
+		log.Printf("using file blob store at %s", cfg.Blobstore.Path)
+	default:
+		blobs = blobstore.NewMemoryBlobStore()
+		log.Printf("using in-memory blob store")
+	}
 
 	// collector
 	markers := marker.New()

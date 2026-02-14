@@ -10,11 +10,12 @@ import (
 )
 
 type Config struct {
-	Git      GitConfig      `yaml:"git"`
-	Indexing IndexingConfig `yaml:"indexing"`
-	Server   ServerConfig   `yaml:"server"`
-	Postgres PostgresConfig `yaml:"postgres"`
-	GC       GCConfig       `yaml:"gc"`
+	Git       GitConfig       `yaml:"git"`
+	Indexing  IndexingConfig  `yaml:"indexing"`
+	Server   ServerConfig    `yaml:"server"`
+	Postgres PostgresConfig  `yaml:"postgres"`
+	Blobstore BlobstoreConfig `yaml:"blobstore"`
+	GC       GCConfig        `yaml:"gc"`
 }
 
 type GitConfig struct {
@@ -38,6 +39,11 @@ type ServerConfig struct {
 type PostgresConfig struct {
 	DSN      string `yaml:"dsn"`
 	MaxConns int    `yaml:"max_conns"`
+}
+
+type BlobstoreConfig struct {
+	Backend string `yaml:"backend"` // "file" or "memory"
+	Path    string `yaml:"path"`    // for file backend
 }
 
 type GCConfig struct {
@@ -86,6 +92,9 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Postgres.MaxConns == 0 {
 		cfg.Postgres.MaxConns = 10
+	}
+	if cfg.Blobstore.Backend == "" {
+		cfg.Blobstore.Backend = "memory"
 	}
 	if cfg.GC.Retention == 0 {
 		cfg.GC.Retention = 14 * 24 * time.Hour
