@@ -17,19 +17,19 @@ import (
 )
 
 type testEnv struct {
-	idx     *Index
-	bareDir string
-	workDir string
-	commits []string // in order
-	coll    *collector.StubCollector
-	deltas  *store.MemoryDeltaStore
-	blobs   *blobstore.MemoryBlobStore
+	idx      *Index
+	cloneDir string
+	workDir  string
+	commits  []string // in order
+	coll     *collector.StubCollector
+	deltas   *store.MemoryDeltaStore
+	blobs    *blobstore.MemoryBlobStore
 }
 
 func setup(t *testing.T) *testEnv {
 	t.Helper()
 	workDir := t.TempDir()
-	bareDir := t.TempDir()
+	cloneDir := t.TempDir()
 
 	run := func(dir string, args ...string) string {
 		t.Helper()
@@ -83,8 +83,9 @@ func setup(t *testing.T) *testEnv {
 	run(workDir, "commit", "-m", "modify and add")
 	c3 := getSHA(workDir, "HEAD")
 
-	// bare clone
-	cmd := exec.Command("git", "clone", "--bare", workDir, bareDir)
+	// non-bare clone (checkout needs working tree)
+	os.RemoveAll(cloneDir)
+	cmd := exec.Command("git", "clone", workDir, cloneDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clone: %s: %v", out, err)
@@ -120,15 +121,15 @@ func setup(t *testing.T) *testEnv {
 
 	ds := store.NewMemoryDeltaStore()
 	bs := blobstore.NewMemoryBlobStore()
-	git := gitclient.New(bareDir)
+	git := gitclient.New(cloneDir)
 	markers := marker.New()
 
 	idx := New(coll, git, ds, bs, markers)
 
 	return &testEnv{
-		idx:     idx,
-		bareDir: bareDir,
-		workDir: workDir,
+		idx:      idx,
+		cloneDir: cloneDir,
+		workDir:  workDir,
 		commits: []string{c1, c2, c3},
 		coll:    coll,
 		deltas:  ds,
@@ -292,7 +293,7 @@ func TestRestoreFromSnapshot(t *testing.T) {
 	env.idx.IndexCommit(ctx, env.commits[0], true)
 
 	// create new index with same stores
-	idx2 := New(env.coll, gitclient.New(env.bareDir), env.deltas, env.blobs, marker.New())
+	idx2 := New(env.coll, gitclient.New(env.cloneDir), env.deltas, env.blobs, marker.New())
 	err := idx2.Restore(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -100,6 +100,11 @@ func (idx *Index) deltaCollection(ctx context.Context, sha, ancestor string) err
 		return idx.fullCollection(ctx, sha)
 	}
 
+	// checkout so the working tree matches the commit being indexed
+	if err := idx.git.Checkout(ctx, sha); err != nil {
+		return fmt.Errorf("checkout %s: %w", sha, err)
+	}
+
 	idx.mu.RLock()
 	ancestorRef := idx.refs[ancestor]
 	idx.mu.RUnlock()
@@ -188,6 +193,11 @@ func (idx *Index) deltaCollection(ctx context.Context, sha, ancestor string) err
 }
 
 func (idx *Index) fullCollection(ctx context.Context, sha string) error {
+	// checkout so the working tree matches the commit being indexed
+	if err := idx.git.Checkout(ctx, sha); err != nil {
+		return fmt.Errorf("checkout %s: %w", sha, err)
+	}
+
 	files, err := idx.git.ListFiles(ctx, sha)
 	if err != nil {
 		return fmt.Errorf("list files: %w", err)

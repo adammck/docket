@@ -11,12 +11,12 @@ import (
 	"github.com/adammck/docket/internal/classify"
 )
 
-// helper to create a temp git repo with some commits
-func setupRepo(t *testing.T) (bareDir string, workDir string) {
+// helper to create a temp git repo with some commits, then clone it (non-bare).
+func setupRepo(t *testing.T) (cloneDir string, workDir string) {
 	t.Helper()
 
 	workDir = t.TempDir()
-	bareDir = t.TempDir()
+	cloneDir = t.TempDir()
 
 	run := func(dir string, args ...string) {
 		t.Helper()
@@ -55,19 +55,20 @@ func setupRepo(t *testing.T) (bareDir string, workDir string) {
 	run(workDir, "add", ".")
 	run(workDir, "commit", "-m", "add test_c")
 
-	// clone bare
-	cmd := exec.Command("git", "clone", "--bare", workDir, bareDir)
+	// non-bare clone (collector needs working tree)
+	os.RemoveAll(cloneDir)
+	cmd := exec.Command("git", "clone", workDir, cloneDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clone: %s: %v", out, err)
 	}
 
-	return bareDir, workDir
+	return cloneDir, workDir
 }
 
 func TestResolveRef(t *testing.T) {
-	bareDir, _ := setupRepo(t)
-	c := New(bareDir)
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
 	ctx := context.Background()
 
 	sha, err := c.ResolveRef(ctx, "main")
@@ -80,12 +81,12 @@ func TestResolveRef(t *testing.T) {
 }
 
 func TestDiff(t *testing.T) {
-	bareDir, _ := setupRepo(t)
-	c := New(bareDir)
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
 	ctx := context.Background()
 
 	// get first and last commit
-	cmd := exec.Command("git", "-C", bareDir, "rev-list", "--reverse", "main")
+	cmd := exec.Command("git", "-C", cloneDir, "rev-list", "--reverse", "main")
 	out, _ := cmd.Output()
 	lines := splitLines(string(out))
 
@@ -102,11 +103,11 @@ func TestDiff(t *testing.T) {
 }
 
 func TestAncestors(t *testing.T) {
-	bareDir, _ := setupRepo(t)
-	c := New(bareDir)
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
 	ctx := context.Background()
 
-	cmd := exec.Command("git", "-C", bareDir, "rev-list", "--reverse", "main")
+	cmd := exec.Command("git", "-C", cloneDir, "rev-list", "--reverse", "main")
 	out, _ := cmd.Output()
 	lines := splitLines(string(out))
 
@@ -127,8 +128,8 @@ func TestAncestors(t *testing.T) {
 }
 
 func TestAncestorsNoMatch(t *testing.T) {
-	bareDir, _ := setupRepo(t)
-	c := New(bareDir)
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
 	ctx := context.Background()
 
 	sha, _ := c.ResolveRef(ctx, "main")
@@ -139,8 +140,8 @@ func TestAncestorsNoMatch(t *testing.T) {
 }
 
 func TestListFiles(t *testing.T) {
-	bareDir, _ := setupRepo(t)
-	c := New(bareDir)
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
 	ctx := context.Background()
 
 	files, err := c.ListFiles(ctx, "main")
@@ -149,6 +150,36 @@ func TestListFiles(t *testing.T) {
 	}
 	if len(files) != 3 {
 		t.Fatalf("expected 3 files, got %d: %v", len(files), files)
+	}
+}
+
+func TestCheckout(t *testing.T) {
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
+	ctx := context.Background()
+
+	cmd := exec.Command("git", "-C", cloneDir, "rev-list", "--reverse", "main")
+	out, _ := cmd.Output()
+	lines := splitLines(string(out))
+	first := lines[0]
+
+	// checkout first commit — should only have test_a.py
+	if err := c.Checkout(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cloneDir, "pkg/foo/test_b.py")); !os.IsNotExist(err) {
+		t.Fatal("test_b.py should not exist at first commit")
+	}
+	if _, err := os.Stat(filepath.Join(cloneDir, "pkg/foo/test_a.py")); err != nil {
+		t.Fatal("test_a.py should exist at first commit")
+	}
+
+	// checkout back to main
+	if err := c.Checkout(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cloneDir, "pkg/bar/test_c.py")); err != nil {
+		t.Fatal("test_c.py should exist at main")
 	}
 }
 

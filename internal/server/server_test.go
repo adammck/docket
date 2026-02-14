@@ -24,7 +24,7 @@ func setupServer(t *testing.T) (*Server, string) {
 	t.Helper()
 
 	workDir := t.TempDir()
-	bareDir := t.TempDir()
+	cloneDir := t.TempDir()
 
 	run := func(dir string, args ...string) {
 		t.Helper()
@@ -54,13 +54,14 @@ func setupServer(t *testing.T) (*Server, string) {
 	run(workDir, "add", ".")
 	run(workDir, "commit", "-m", "initial")
 
-	cmd := exec.Command("git", "clone", "--bare", workDir, bareDir)
+	os.RemoveAll(cloneDir)
+	cmd := exec.Command("git", "clone", workDir, cloneDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clone: %s: %v", out, err)
 	}
 
-	sha := getSHA(t, bareDir, "main")
+	sha := getSHA(t, cloneDir, "main")
 
 	coll := &collector.StubCollector{
 		Classification: map[string]types.FileClass{
@@ -76,7 +77,7 @@ func setupServer(t *testing.T) (*Server, string) {
 		},
 	}
 
-	git := gitclient.New(bareDir)
+	git := gitclient.New(cloneDir)
 	idx := index.New(coll, git, store.NewMemoryDeltaStore(), blobstore.NewMemoryBlobStore(), marker.New())
 
 	// pre-index

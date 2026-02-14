@@ -462,7 +462,7 @@ callers can invoke pytest with these directly: `pytest $(curl -s .../tests | jq 
 
 ## git management
 
-the service maintains a local bare clone of the monorepo. this clone is fully encapsulated — no other process reads or writes to it.
+the service maintains a local (non-bare) clone of the monorepo. non-bare because the collector needs a working tree to run against (e.g. pytest --collect-only operates on files on disk). this clone is fully encapsulated — no other process reads or writes to it. the service checks out the target commit (detached HEAD) before each collection. fetches and checkouts are serialized via mutex, so concurrent working-tree access isn't an issue.
 
 ### fetching
 
@@ -471,11 +471,11 @@ the service maintains a local bare clone of the monorepo. this clone is fully en
 - periodic poll: configurable interval (e.g. 60s) for dev/test environments where webhooks aren't available. disabled by default.
 - on lazy index miss: `git fetch origin` before walking ancestry
 
-fetches are serialized (mutex) to avoid concurrent git operations on the same clone. fetches are fast for a bare clone since they're just downloading pack deltas.
+fetches are serialized (mutex) to avoid concurrent git operations on the same clone.
 
 ### initialization
 
-on first run, clone via `git clone --bare <url> <path>`. subsequent runs reuse the existing clone. the clone path is a config option.
+on first run, clone via `git clone <url> <path>`. subsequent runs reuse the existing clone. the clone path is a config option.
 
 ## persistence
 
@@ -688,7 +688,7 @@ internal/
         stub.go            StubCollector: for integration testing
         stub_test.go
         plugin.py          the minimal pytest plugin (embedded via //go:embed)
-    gitclient/             bare clone management, fetch, diff, ancestry walking
+    gitclient/             clone management, fetch, checkout, diff, ancestry walking
         git.go
         git_test.go
     store/                 delta store interface and postgres implementation

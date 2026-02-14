@@ -44,12 +44,14 @@ func (p *PytestCollector) Collect(ctx context.Context, targets []string) ([]type
 		return nil, fmt.Errorf("write plugin: %w", err)
 	}
 
-	args := []string{"-m", "pytest", "--collect-only", "-p", pluginPath, "-q", "--no-header"}
+	args := []string{"-m", "pytest", "--collect-only", "-p", "docket_collector", "-q", "--no-header", "--rootdir=."}
 	args = append(args, p.PytestArgs...)
 	args = append(args, targets...)
 
 	cmd := exec.CommandContext(ctx, p.PythonPath, args...)
 	cmd.Dir = p.RepoRoot
+	// add plugin dir to PYTHONPATH so pytest can import it by module name
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+tmpDir)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

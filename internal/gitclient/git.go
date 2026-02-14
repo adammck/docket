@@ -21,18 +21,29 @@ func New(cloneDir string) *Client {
 	return &Client{cloneDir: cloneDir}
 }
 
-// Init clones a bare repo if the clone dir doesn't exist, or verifies it does.
+// Init clones a repo. non-bare because the collector needs a working tree.
 func Init(ctx context.Context, cloneURL, cloneDir string) (*Client, error) {
-	cmd := exec.CommandContext(ctx, "git", "clone", "--bare", cloneURL, cloneDir)
+	cmd := exec.CommandContext(ctx, "git", "clone", cloneURL, cloneDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git clone: %s: %w", out, err)
 	}
 	return &Client{cloneDir: cloneDir}, nil
 }
 
-// Open returns a client for an existing bare clone.
+// Open returns a client for an existing clone.
 func Open(cloneDir string) *Client {
 	return &Client{cloneDir: cloneDir}
+}
+
+// Checkout updates the working tree to the given ref (detached HEAD).
+func (c *Client) Checkout(ctx context.Context, ref string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cmd := exec.CommandContext(ctx, "git", "-C", c.cloneDir, "checkout", "--force", ref)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git checkout %s: %s: %w", ref, out, err)
+	}
+	return nil
 }
 
 func (c *Client) Fetch(ctx context.Context) error {
