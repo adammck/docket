@@ -18,16 +18,20 @@ func setupRepo(t *testing.T) (cloneDir string, workDir string) {
 	workDir = t.TempDir()
 	cloneDir = t.TempDir()
 
+	gitEnv := append(os.Environ(),
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@test.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@test.com",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+	)
+
 	run := func(dir string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
+		cmd.Env = gitEnv
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s: %v", args, out, err)
@@ -180,6 +184,67 @@ func TestCheckout(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cloneDir, "pkg/bar/test_c.py")); err != nil {
 		t.Fatal("test_c.py should exist at main")
+	}
+}
+
+func TestHasObject(t *testing.T) {
+	cloneDir, _ := setupRepo(t)
+	c := New(cloneDir)
+	ctx := context.Background()
+
+	sha, _ := c.ResolveRef(ctx, "main")
+
+	if !c.HasObject(ctx, sha) {
+		t.Fatal("existing commit should be found")
+	}
+	if c.HasObject(ctx, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef") {
+		t.Fatal("nonexistent commit should not be found")
+	}
+}
+
+func TestFetchMakesNewCommitsAvailable(t *testing.T) {
+	cloneDir, workDir := setupRepo(t)
+	c := New(cloneDir)
+	ctx := context.Background()
+
+	// create a new commit in the upstream (workDir) repo
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@test.com",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_SYSTEM=/dev/null",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	p := filepath.Join(workDir, "pkg/foo/test_new.py")
+	os.WriteFile(p, []byte("def test_new(): pass"), 0o644)
+	run(workDir, "add", ".")
+	run(workDir, "commit", "-m", "new commit")
+
+	cmd := exec.Command("git", "-C", workDir, "rev-parse", "HEAD")
+	out, _ := cmd.Output()
+	newSHA := strings.TrimSpace(string(out))
+
+	// clone doesn't have the new commit yet
+	if c.HasObject(ctx, newSHA) {
+		t.Fatal("new commit should not exist before fetch")
+	}
+
+	if err := c.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !c.HasObject(ctx, newSHA) {
+		t.Fatal("new commit should exist after fetch")
 	}
 }
 

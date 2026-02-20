@@ -77,6 +77,16 @@ func (idx *Index) indexCommitInner(ctx context.Context, sha string, forceFull bo
 		return nil
 	}
 
+	// Ensure the commit exists locally; fetch from origin if not.
+	if !idx.git.HasObject(ctx, sha) {
+		if err := idx.git.Fetch(ctx); err != nil {
+			return fmt.Errorf("fetch before indexing %s: %w", sha, err)
+		}
+		if !idx.git.HasObject(ctx, sha) {
+			return fmt.Errorf("commit %s not found after fetch", sha)
+		}
+	}
+
 	if forceFull {
 		return idx.fullCollection(ctx, sha)
 	}

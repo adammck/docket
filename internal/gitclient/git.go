@@ -56,6 +56,12 @@ func (c *Client) Fetch(ctx context.Context) error {
 	return nil
 }
 
+// HasObject checks whether a git object (e.g. a commit SHA) exists in the local repo.
+func (c *Client) HasObject(ctx context.Context, sha string) bool {
+	cmd := exec.CommandContext(ctx, "git", "-C", c.cloneDir, "cat-file", "-t", sha)
+	return cmd.Run() == nil
+}
+
 func (c *Client) ResolveRef(ctx context.Context, ref string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", c.cloneDir, "rev-parse", ref)
 	out, err := cmd.Output()

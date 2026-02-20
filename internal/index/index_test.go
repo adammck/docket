@@ -31,16 +31,20 @@ func setup(t *testing.T) *testEnv {
 	workDir := t.TempDir()
 	cloneDir := t.TempDir()
 
+	gitEnv := append(os.Environ(),
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@test.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@test.com",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+	)
+
 	run := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
+		cmd.Env = gitEnv
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s: %v", args, out, err)
@@ -322,6 +326,58 @@ func TestRestoreEmpty(t *testing.T) {
 	}
 	if idx.RefCount() != 0 {
 		t.Fatal("empty restore should have 0 refs")
+	}
+}
+
+func TestIndexCommitFetchesUnknownSHA(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@test.com",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_SYSTEM=/dev/null",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+
+	// create a new commit in the upstream (workDir) repo
+	p := filepath.Join(env.workDir, "pkg/baz/test_d.py")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte("def test_four(): pass"), 0o644)
+	run(env.workDir, "add", ".")
+	run(env.workDir, "commit", "-m", "add test_d")
+
+	cmd := exec.Command("git", "-C", env.workDir, "rev-parse", "HEAD")
+	out, _ := cmd.Output()
+	newSHA := string(out[:40])
+
+	// add stub data for the new test file
+	env.coll.Classification["pkg/baz/test_d.py"] = types.Test
+	env.coll.Files["pkg/baz/test_d.py"] = []types.CollectedFile{
+		{FilePath: "pkg/baz/test_d.py", Tests: []types.TestEntry{{NodeID: "test_four", Markers: 1}}},
+	}
+	env.coll.Files["pkg/baz"] = []types.CollectedFile{
+		{FilePath: "pkg/baz/test_d.py", Tests: []types.TestEntry{{NodeID: "test_four", Markers: 1}}},
+	}
+
+	// index the new commit — should trigger a fetch because clone doesn't have it yet
+	err := env.idx.IndexCommit(ctx, newSHA, true)
+	if err != nil {
+		t.Fatalf("IndexCommit should succeed after auto-fetch: %v", err)
+	}
+	if !env.idx.IsIndexed(newSHA) {
+		t.Fatal("new commit should be indexed after auto-fetch")
 	}
 }
 
