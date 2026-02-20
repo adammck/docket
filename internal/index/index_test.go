@@ -31,16 +31,20 @@ func setup(t *testing.T) *testEnv {
 	workDir := t.TempDir()
 	cloneDir := t.TempDir()
 
+	gitEnv := append(os.Environ(),
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@test.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@test.com",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+	)
+
 	run := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
+		cmd.Env = gitEnv
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s: %v", args, out, err)
@@ -322,6 +326,91 @@ func TestRestoreEmpty(t *testing.T) {
 	}
 	if idx.RefCount() != 0 {
 		t.Fatal("empty restore should have 0 refs")
+	}
+}
+
+func setupWithWorkers(t *testing.T, workers int) *testEnv {
+	t.Helper()
+	env := setup(t)
+	// rebuild the index with the specified worker count
+	env.idx = NewWithWorkers(env.coll, gitclient.New(env.cloneDir), env.deltas, env.blobs, marker.New(), workers)
+	return env
+}
+
+func TestDeltaCollectionParallel(t *testing.T) {
+	env := setupWithWorkers(t, 4)
+	ctx := context.Background()
+
+	// index first commit as full
+	err := env.idx.IndexCommit(ctx, env.commits[0], true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// index third commit (has changes in both pkg/foo and pkg/bar) — delta
+	// collection should fan out to multiple workers
+	err = env.idx.IndexCommit(ctx, env.commits[2], false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.idx.RefCount() != 2 {
+		t.Fatalf("expected 2 refs, got %d", env.idx.RefCount())
+	}
+
+	// verify the indexed data is correct
+	tests, err := env.idx.QueryTests(ctx, env.commits[2], "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tests) != 3 {
+		t.Fatalf("expected 3 tests, got %d: %v", len(tests), tests)
+	}
+}
+
+func TestDeltaCollectionParallelSingleWorker(t *testing.T) {
+	// with workers=1, behavior should be identical to sequential
+	env := setupWithWorkers(t, 1)
+	ctx := context.Background()
+
+	err := env.idx.IndexCommit(ctx, env.commits[0], true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = env.idx.IndexCommit(ctx, env.commits[2], false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests, err := env.idx.QueryTests(ctx, env.commits[2], "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tests) != 3 {
+		t.Fatalf("expected 3 tests, got %d: %v", len(tests), tests)
+	}
+}
+
+func TestNewWithWorkersDefaults(t *testing.T) {
+	ds := store.NewMemoryDeltaStore()
+	bs := blobstore.NewMemoryBlobStore()
+
+	// 0 should be clamped to 1
+	idx := NewWithWorkers(nil, nil, ds, bs, marker.New(), 0)
+	if idx.maxWorkers != 1 {
+		t.Fatalf("expected maxWorkers=1, got %d", idx.maxWorkers)
+	}
+
+	// negative should be clamped to 1
+	idx = NewWithWorkers(nil, nil, ds, bs, marker.New(), -5)
+	if idx.maxWorkers != 1 {
+		t.Fatalf("expected maxWorkers=1, got %d", idx.maxWorkers)
+	}
+
+	// positive should be kept as-is
+	idx = NewWithWorkers(nil, nil, ds, bs, marker.New(), 8)
+	if idx.maxWorkers != 8 {
+		t.Fatalf("expected maxWorkers=8, got %d", idx.maxWorkers)
 	}
 }
 

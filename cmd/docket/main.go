@@ -114,7 +114,7 @@ func main() {
 	}
 
 	// index
-	idx := index.New(coll, git, deltas, blobs, markers)
+	idx := index.NewWithWorkers(coll, git, deltas, blobs, markers, cfg.Indexing.CollectionWorkers)
 
 	if err := idx.Restore(ctx); err != nil {
 		log.Printf("restore: %v", err)

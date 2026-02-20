@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/adammck/docket/internal/blobstore"
@@ -35,26 +36,35 @@ type RefIndex struct {
 }
 
 type Index struct {
-	mu       sync.RWMutex
-	refs     map[string]*RefIndex
-	depIdx   *depindex.Index
-	markers  *marker.Registry
-	coll     collector.Collector
-	git      *gitclient.Client
-	deltas   store.DeltaStore
-	blobs    blobstore.BlobStore
-	sflight  singleflight.Group
+	mu         sync.RWMutex
+	refs       map[string]*RefIndex
+	depIdx     *depindex.Index
+	markers    *marker.Registry
+	coll       collector.Collector
+	git        *gitclient.Client
+	deltas     store.DeltaStore
+	blobs      blobstore.BlobStore
+	sflight    singleflight.Group
+	maxWorkers int
 }
 
 func New(coll collector.Collector, git *gitclient.Client, deltas store.DeltaStore, blobs blobstore.BlobStore, markers *marker.Registry) *Index {
+	return NewWithWorkers(coll, git, deltas, blobs, markers, 1)
+}
+
+func NewWithWorkers(coll collector.Collector, git *gitclient.Client, deltas store.DeltaStore, blobs blobstore.BlobStore, markers *marker.Registry, maxWorkers int) *Index {
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
 	return &Index{
-		refs:    make(map[string]*RefIndex),
-		depIdx:  depindex.New(),
-		markers: markers,
-		coll:    coll,
-		git:     git,
-		deltas:  deltas,
-		blobs:   blobs,
+		refs:       make(map[string]*RefIndex),
+		depIdx:     depindex.New(),
+		markers:    markers,
+		coll:       coll,
+		git:        git,
+		deltas:     deltas,
+		blobs:      blobs,
+		maxWorkers: maxWorkers,
 	}
 }
 
@@ -89,6 +99,12 @@ func (idx *Index) indexCommitInner(ctx context.Context, sha string, forceFull bo
 	return idx.deltaCollection(ctx, sha, ancestor)
 }
 
+// targetResult holds the collection output for a single invalidation target.
+type targetResult struct {
+	target    classify.InvalidationTarget
+	collected []types.CollectedFile
+}
+
 func (idx *Index) deltaCollection(ctx context.Context, sha, ancestor string) error {
 	diffs, err := idx.git.Diff(ctx, ancestor, sha)
 	if err != nil {
@@ -114,24 +130,38 @@ func (idx *Index) deltaCollection(ctx context.Context, sha, ancestor string) err
 
 	root := ancestorRef.Root
 
-	// collect invalidated targets
+	// Collect invalidated targets in parallel using a bounded worker pool.
+	// Each target is independent (read-only on the working tree), so the
+	// collection subprocess can run concurrently. Results are stored by
+	// index to preserve ordering and avoid locks on the results slice.
+	results := make([]targetResult, len(result.Targets))
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(idx.maxWorkers)
+
+	for i, target := range result.Targets {
+		results[i].target = target
+		g.Go(func() error {
+			collected, err := idx.coll.Collect(gctx, []string{target.Path})
+			if err != nil {
+				return fmt.Errorf("collect %s: %w", target.Path, err)
+			}
+			results[i].collected = collected
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	// Apply results to the trie sequentially (trie is immutable/structural-sharing,
+	// so each Insert returns a new root that must feed the next operation).
 	var deltaEntries []store.DeltaEntry
 	var depPragmas []store.DepPragma
 
-	for _, target := range result.Targets {
-		var targets []string
-		if target.Kind == classify.TargetDir {
-			targets = []string{target.Path}
-		} else {
-			targets = []string{target.Path}
-		}
-
-		collected, err := idx.coll.Collect(ctx, targets)
-		if err != nil {
-			return fmt.Errorf("collect %v: %w", targets, err)
-		}
-
-		for _, cf := range collected {
+	for _, res := range results {
+		for _, cf := range res.collected {
 			for _, te := range cf.Tests {
 				deltaEntries = append(deltaEntries, store.DeltaEntry{
 					FilePath: cf.FilePath,
@@ -153,8 +183,8 @@ func (idx *Index) deltaCollection(ctx context.Context, sha, ancestor string) err
 		}
 
 		// handle dir target with no collected files — files may have been removed
-		if target.Kind == classify.TargetDir && len(collected) == 0 {
-			subtree := root.CollectSubtree(target.Path)
+		if res.target.Kind == classify.TargetDir && len(res.collected) == 0 {
+			subtree := root.CollectSubtree(res.target.Path)
 			for _, f := range subtree {
 				root = root.Delete(f.FilePath)
 				deltaEntries = append(deltaEntries, store.DeltaEntry{
